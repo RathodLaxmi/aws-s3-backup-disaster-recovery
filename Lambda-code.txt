@@ -1,0 +1,112 @@
+
+import boto3
+import os
+from botocore.exceptions import ClientError
+
+# Read configuration
+SOURCE_BUCKET = os.environ["SOURCE_BUCKET"]
+DESTINATION_BUCKET = os.environ["DESTINATION_BUCKET"]
+
+SOURCE_REGION = os.environ["SOURCE_REGION"]
+DESTINATION_REGION = os.environ["DESTINATION_REGION"]
+
+# Connect to both S3 buckets
+source_s3 = boto3.client(
+    "s3",
+    region_name=SOURCE_REGION
+)
+
+destination_s3 = boto3.client(
+    "s3",
+    region_name=DESTINATION_REGION
+)
+
+
+def lambda_handler(event, context):
+
+    total_files = 0
+    verified_files = 0
+    failed_files = []
+
+    print("Starting S3 backup verification")
+
+    print("Source bucket:", SOURCE_BUCKET)
+    print("Destination bucket:", DESTINATION_BUCKET)
+
+    paginator = source_s3.get_paginator("list_objects_v2")
+
+    for page in paginator.paginate(Bucket=SOURCE_BUCKET):
+
+        for obj in page.get("Contents", []):
+
+            key = obj["Key"]
+            total_files += 1
+
+            try:
+
+                # Check source object replication status
+                source_object = source_s3.head_object(
+                    Bucket=SOURCE_BUCKET,
+                    Key=key
+                )
+
+                replication_status = source_object.get(
+                    "ReplicationStatus"
+                )
+
+                if replication_status != "COMPLETED":
+
+                    failed_files.append(
+                        f"{key}: Replication status is "
+                        f"{replication_status or 'NOT AVAILABLE'}"
+                    )
+
+                    print(
+                        f"REPLICATION NOT COMPLETED: {key}"
+                    )
+                    continue
+
+                # Check destination object
+                destination_s3.head_object(
+                    Bucket=DESTINATION_BUCKET,
+                    Key=key
+                )
+
+                verified_files += 1
+
+                print(f"BACKUP VERIFIED: {key}")
+
+            except ClientError as error:
+
+                failed_files.append(
+                    f"{key}: {error.response['Error']['Message']}"
+                )
+
+                print(f"BACKUP VERIFICATION FAILED: {key}")
+                print(error)
+
+    failed_count = len(failed_files)
+
+    print("--------------------------------")
+    print("BACKUP VERIFICATION REPORT")
+    print("--------------------------------")
+
+    print("Total files:", total_files)
+    print("Verified files:", verified_files)
+    print("Failed files:", failed_count)
+
+    if failed_files:
+        print("Failure details:")
+        for failure in failed_files:
+            print(failure)
+
+    result = {
+        "total_files": total_files,
+        "verified_files": verified_files,
+        "failed_files": failed_count,
+        "details": failed_files
+    }
+
+    print("Verification completed")
+
+    return result
